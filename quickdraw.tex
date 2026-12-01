@@ -1,0 +1,427 @@
+\documentclass[conference]{IEEEtran}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[spanish,es-tabla,es-nodecimaldot]{babel}
+\spanishplainpercent
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx,booktabs,array}
+\usepackage{microtype}
+\usepackage{placeins}
+\usepackage{float}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\graphicspath{{figuras/}}
+\urlstyle{same}
+\renewcommand{\abstractname}{Resumen}
+\setlength{\emergencystretch}{1em}
+
+\input{resultados/tabla_validacion.tex}
+\input{resultados/tabla_train.tex}
+\input{resultados/tabla_clases.tex}
+
+\begin{document}
+\title{Reconocimiento de dibujos de Quick, Draw! mediante redes neuronales convolucionales: comparación de dropout y aumento de datos}
+\author{\IEEEauthorblockN{Sebastián Osorio Arteaga}
+\IEEEauthorblockA{Instituto Tecnológico de Estudios Superiores Monterrey\\
+Querétaro, México\\
+Email: sebastian.oso03@gmail.com}}
+\maketitle
+\raggedbottom
+
+\begin{abstract}
+Reconocer un dibujo hecho a mano implica identificar un objeto a partir de pocos trazos, dibujados de forma distinta por cada persona. En este trabajo se construye y entrena desde cero una red neuronal convolucional (CNN) con TensorFlow/Keras para clasificar diez categorías del dataset Quick, Draw! de Google. Se seleccionaron 50,000 dibujos balanceados de los archivos oficiales, que pasaron por un proceso de extracción, transformación y carga (ETL), un análisis exploratorio y una división en conjuntos de entrenamiento, validación y prueba. Sobre una misma arquitectura de 220,234 parámetros se entrenaron cuatro variantes: una red base, una con dropout, una con aumento de datos (data augmentation) y una que combina ambas técnicas. La accuracy de validación de cada una fue de 93.85\%, 94.19\%, 95.37\% y 95.57\%, respectivamente. La variante con dropout y aumento de datos obtuvo la menor pérdida de validación y fue seleccionada antes de consultar el conjunto de prueba, donde alcanzó 95.68\% de accuracy y un F1 macro de 0.9569. A partir de las curvas de aprendizaje y de la comparación entre conjuntos se elaboró un diagnóstico del grado de sesgo, el grado de varianza y el nivel de ajuste, que muestra cómo la regularización redujo el sobreajuste de la red base sin aumentar su sesgo.
+\end{abstract}
+
+\section{Introducción}
+Reconocer un objeto dibujado a mano es una tarea que las personas resuelven casi sin pensar, pero que para una computadora no es trivial. Un dibujo rápido tiene pocos trazos, no tiene color ni textura, y cada persona lo hace a su manera: un gato puede dibujarse con el cuerpo completo o solo con la cara, y un avión puede tener alas largas o apenas insinuadas. Al mismo tiempo, objetos distintos pueden compartir contornos muy parecidos. Por ello, un clasificador de dibujos tiene que aprender qué rasgos distinguen a cada categoría sin depender de la posición exacta de cada línea.
+
+Las redes neuronales convolucionales son el enfoque más utilizado para este tipo de problema, ya que aprovechan la organización espacial de la imagen. LeCun et al. mostraron que, gracias a la conectividad local y a los pesos compartidos, estas redes pueden aprender por sí mismas los patrones de la escritura manuscrita, sin que una persona tenga que definir manualmente qué características buscar \cite{lecun}. En este trabajo se aplica ese principio con una CNN pequeña, entrenada desde cero y sin pesos preentrenados, con el objetivo de entender cada una de las decisiones que intervienen en su construcción.
+
+El dataset utilizado es Quick, Draw!, que reúne dibujos hechos por millones de personas \cite{quickdraw}. Ha y Eck lo utilizaron para generar dibujos nuevos como secuencias de trazos \cite{ha}; el objetivo aquí es distinto: recibir un dibujo terminado, en forma de imagen, y asignarle una de diez categorías.
+
+Además de construir la red, se estudia el efecto de dos técnicas de regularización: dropout y aumento de datos. Para ello se entrenan cuatro variantes que comparten arquitectura, datos y reglas de entrenamiento, de manera que cualquier diferencia en sus resultados se pueda atribuir a la técnica que se agregó. El trabajo abarca la extracción, transformación y carga de los datos, el análisis exploratorio, la preparación de los datos para el modelo, la construcción y el entrenamiento de la red, la comparación de las variantes, la evaluación del modelo seleccionado y el diagnóstico de su sesgo, varianza y nivel de ajuste.
+
+\section{Descripción del dataset}
+Quick, Draw! es un conjunto de datos publicado por Google Creative Lab que reúne aproximadamente 50 millones de dibujos en 345 categorías, y se distribuye bajo la licencia Creative Commons Attribution 4.0 \cite{quickdraw}. Los dibujos se recolectaron mediante un juego en línea en el que se le pide a una persona dibujar un objeto en menos de 20 segundos. Esto significa que la etiqueta de cada dibujo corresponde al objeto que se pidió dibujar, no a una revisión posterior de lo que realmente se dibujó.
+
+Google ofrece los datos en varios formatos. En este trabajo se utilizan los archivos \texttt{numpy\_bitmap}, en los que cada dibujo ya está convertido en una imagen en escala de grises de $28\times28$ píxeles y centrado según su contorno. Este formato evita tener que reconstruir los trazos o rasterizar los dibujos, por lo que la preparación se concentra en seleccionar las imágenes y comprobar sus características.
+
+Las diez categorías del proyecto son gato, pez, bicicleta, avión, casa, árbol, reloj, paraguas, helado y estrella, codificadas de 0 a 9 en ese orden. Se eligieron objetos cotidianos y fáciles de reconocer, pero con formas que en algunos casos se parecen entre sí, como avión y estrella o paraguas y árbol, lo que hace interesante el análisis de errores. De cada categoría se seleccionaron 5,000 dibujos con semilla 42, para un total de 50,000. Este tamaño se eligió por razones prácticas: es suficiente para entrenar una CNN pequeña y permite entrenar cuatro variantes en una computadora personal sin GPU.
+
+\section{Extracción, transformación y carga de los datos}
+El objetivo de esta etapa es pasar de los archivos originales de Google a un conjunto de datos limpio, balanceado y listo para entrenar. El proceso sigue una secuencia directa: cargar, seleccionar, limpiar, dividir y guardar.
+
+\subsection{Carga y selección}
+Cada categoría se descarga una sola vez como un archivo \texttt{.npy} y se conserva localmente, de modo que los entrenamientos posteriores no dependen de volver a descargar los datos. Los archivos se cargan con \texttt{np.load}, y antes de usarlos se verifica que tengan tipo \texttt{uint8} y forma $(N,784)$, donde $N$ es la cantidad de dibujos de la categoría y cada fila contiene los $784=28\cdot28$ píxeles de un dibujo. Como cada archivo contiene entre 120,000 y 152,000 dibujos, se abren con la opción \texttt{mmap\_mode='r'}, que permite leer únicamente las filas seleccionadas sin cargar el archivo completo en memoria.
+
+De cada categoría se toman 5,000 filas al azar y se reorganizan con forma $(28,28,1)$, es decir, alto, ancho y un canal de gris. Esta reorganización no modifica el dibujo; solo devuelve a los píxeles su posición en la imagen, que es lo que necesita una capa convolucional. Además de la imagen y su etiqueta, se guarda el índice original de cada dibujo, lo que permite localizar después en el archivo de Google cualquier ejemplo o error que se muestre en este trabajo.
+
+\subsection{Limpieza}
+La limpieza se aplica sobre la muestra seleccionada y revisa tres problemas. Primero, se buscan imágenes vacías, es decir, con todos sus píxeles en cero, que no aportarían información al modelo. Segundo, se utiliza \texttt{np.unique} para detectar imágenes repetidas, comparando sus 784 valores: si una imagen aparece varias veces con la misma etiqueta, se conserva solo una copia, ya que las repeticiones harían que el modelo le diera más peso a ese dibujo. Tercero, si una misma imagen aparece con etiquetas distintas, se eliminan todas sus copias, porque no hay forma de saber cuál de las etiquetas es la correcta.
+
+En la muestra se encontraron 0 imágenes vacías, 0 repeticiones y 0 imágenes con etiquetas distintas, por lo que se conservaron los 50,000 dibujos. Este resultado es razonable: con millones de dibujos hechos a mano, es muy poco probable que dos coincidan píxel por píxel. Conviene aclarar que este control detecta copias exactas, no dibujos que simplemente se parecen. Si alguna clase hubiera perdido imágenes, todas las demás se habrían reducido a esa misma cantidad para conservar el balance.
+
+\subsection{Guardado}
+Una vez divididos los datos (Sección~\ref{sec:division}), las imágenes, etiquetas e índices de los tres conjuntos se guardan en un único archivo \texttt{.npz}. Los cuatro modelos cargan este mismo archivo, lo que asegura que todos se entrenen y se evalúen exactamente sobre los mismos dibujos; si cada modelo seleccionara su propia muestra, no se sabría si una diferencia en los resultados se debe al modelo o a los datos. Las imágenes se guardan como enteros entre 0 y 255, sin normalizar, ya que la normalización se realiza dentro de la red.
+
+\section{Análisis exploratorio de los datos}
+En esta etapa se busca conocer la forma de los datos antes de construir el modelo: cuántas imágenes hay de cada clase, cómo se distribuyen los valores de los píxeles y qué tanto varían los dibujos dentro de una misma categoría. A diferencia de un dataset tabular, aquí cada píxel no es una variable con significado propio, sino parte de una estructura espacial, por lo que el análisis se enfoca en la imagen completa y no en seleccionar columnas.
+
+\subsection{Balance de clases}
+La Fig.~\ref{fig:balance} muestra la cantidad de imágenes por clase en cada conjunto. Las diez categorías tienen exactamente 3,500 dibujos en entrenamiento, 750 en validación y 750 en prueba. Este balance es importante porque, si una clase tuviera muchos más ejemplos que las demás, el modelo podría obtener una accuracy alta simplemente prediciendo esa clase con más frecuencia. Con clases balanceadas no es necesario ponderar la pérdida, y la accuracy global refleja el desempeño en todas las categorías por igual.
+
+\begin{figure}[t]
+\centering\includegraphics[width=\linewidth]{balance_paper.png}
+\caption{Cantidad de imágenes por clase en entrenamiento, validación y prueba.}
+\label{fig:balance}
+\end{figure}
+
+\subsection{Intensidades de los píxeles}
+Las imágenes tienen fondo negro (valor 0) y trazos claros (valores cercanos a 255). En el conjunto de entrenamiento, la intensidad media es de 42.30 y solo el 28.09\% de los píxeles es distinto de cero; es decir, la mayor parte de cada imagen es fondo. La Fig.~\ref{fig:intensidades} muestra la distribución completa en escala logarítmica: hay un pico muy alto en 0, que corresponde al fondo, otro en 255, que corresponde al centro de los trazos, y valores intermedios que aparecen en los bordes de las líneas.
+
+\begin{figure}[t]
+\centering\includegraphics[width=\linewidth]{intensidades_paper.png}
+\caption{Distribución de intensidades de los píxeles en entrenamiento, en escala logarítmica.}
+\label{fig:intensidades}
+\end{figure}
+
+Estos valores intermedios suavizan los bordes de los trazos, por lo que se decidió conservar los tonos de gris en lugar de binarizar la imagen a blanco y negro; binarizar descartaría información sin un beneficio claro. Para la normalización se eligió dividir entre 255, que es el valor máximo posible: a diferencia de restar la media y dividir entre la desviación estándar, esta escala no depende de ningún conjunto de datos, por lo que no existe riesgo de filtrar información de validación o prueba al entrenamiento.
+
+\subsection{Variabilidad de los dibujos}
+La Fig.~\ref{fig:ejemplos} muestra dos dibujos de entrenamiento por categoría, elegidos al azar con semilla fija. Aunque todos son reconocibles, se aprecian diferencias claras dentro de una misma clase: cambian las proporciones, la cantidad de detalle, la posición dentro del recuadro y la inclinación del objeto. Esta variabilidad es justamente lo que el modelo debe aprender a ignorar, y es la razón por la que se decidió comparar el aumento de datos, que genera variaciones de posición y orientación, y el dropout, que busca que la red no dependa de rasgos demasiado específicos.
+
+\begin{figure}[t]
+\centering\includegraphics[width=.94\linewidth]{ejemplos_train.png}
+\caption{Dos ejemplos de entrenamiento por categoría, seleccionados con semilla fija.}
+\label{fig:ejemplos}
+\end{figure}
+
+\section{Preparación de datos para el modelo}
+\subsection{División en entrenamiento, validación y prueba}
+\label{sec:division}
+Después de la limpieza, los dibujos de cada clase se mezclan y se dividen en tres conjuntos: 70\% para entrenamiento, 15\% para validación y 15\% para prueba. La división se hace por clase, de modo que los tres conjuntos conservan el balance (Tabla~\ref{tab:particiones}), y al final cada conjunto se mezcla para que las clases no aparezcan en bloques. Además, se verificó que ninguna imagen esté repetida entre conjuntos, ya que un dibujo presente en entrenamiento y en prueba inflaría artificialmente las métricas.
+
+\begin{table}[H]
+\caption{Distribución de las imágenes.}
+\label{tab:particiones}\centering
+\begin{tabular}{lrr}\toprule
+Conjunto & Por clase & Total\\\midrule
+Entrenamiento & 3,500 & 35,000\\
+Validación & 750 & 7,500\\
+Prueba & 750 & 7,500\\\bottomrule
+\end{tabular}
+\end{table}
+
+Cada conjunto cumple un papel distinto:
+\begin{itemize}
+\item \textbf{Entrenamiento (35,000 imágenes):} es el único conjunto con el que se ajustan los pesos de la red.
+\item \textbf{Validación (7,500 imágenes):} permite observar cómo se comporta el modelo con datos que no utilizó para ajustar sus pesos. Con este conjunto se decide cuándo detener el entrenamiento y cuál de las cuatro variantes es la mejor.
+\item \textbf{Prueba (7,500 imágenes):} se reserva para medir el desempeño final del modelo elegido y no participa en ninguna decisión.
+\end{itemize}
+
+Separar la selección del modelo de su evaluación final es importante porque, si se probaran varias opciones directamente sobre prueba y se eligiera la mejor, el resultado reportado sería optimista: se estaría eligiendo, en parte, la opción a la que mejor le fue por azar en esos datos. Cawley y Talbot describen este sesgo de selección y su efecto sobre la evaluación \cite{cawley}. Se eligió una proporción 70/15/15 porque, con 50,000 imágenes, el 15\% ya equivale a 7,500 dibujos, una cantidad suficiente para que las métricas de validación y prueba sean estables.
+
+\subsection{Formato de entrada y normalización}
+La red recibe lotes con forma $(B,28,28,1)$, donde $B$ es la cantidad de imágenes del lote. Las imágenes no se aplanan, ya que las capas convolucionales necesitan conocer qué píxeles son vecinos. Las etiquetas se mantienen como enteros de 0 a 9; no es necesario convertirlas a codificación one-hot porque la función de pérdida utilizada acepta directamente el número de la clase.
+
+La normalización se realiza con una capa \texttt{Rescaling} al inicio de la red, que aplica
+\begin{equation}
+x'_{i,j}=\frac{x_{i,j}}{255},\qquad x'_{i,j}\in[0,1],
+\end{equation}
+donde $x_{i,j}$ es la intensidad del píxel en la fila $i$ y la columna $j$. Llevar los valores al rango de 0 a 1 evita que las activaciones crezcan demasiado al inicio del entrenamiento. Se decidió incluir la normalización dentro de la red, y no como un paso previo, para que la misma transformación se aplique automáticamente al entrenar y al predecir; así se evita olvidarla al usar el modelo o aplicarla dos veces.
+
+\section{Construcción del modelo}
+\subsection{Elección de la arquitectura}
+Se utiliza una CNN con dos bloques convolucionales seguidos de una capa densa. Un antecedente cercano es el trabajo de Morales et al., que incluye un experimento con Quick, Draw! en el que utilizan imágenes de $28\times28$, dos convoluciones de 32 y 64 filtros de $3\times3$, activación ReLU, max-pooling y capas densas \cite{morales}. Este proyecto toma esos mismos componentes como punto de partida, ya que fueron probados con este mismo tipo de imágenes. La diferencia es la parte final: se utiliza una capa densa de 64 unidades y una salida de diez clases, adaptadas al problema de este trabajo. La Tabla~\ref{tab:arquitectura} muestra la secuencia completa de capas.
+
+\begin{table}[H]
+\caption{Arquitectura compartida por las cuatro variantes. Aumento y dropout solo están activos en las variantes que los incluyen.}
+\label{tab:arquitectura}\centering\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{tabular}{lrr}\toprule
+Capa & Salida & Parámetros\\\midrule
+Entrada y normalización & $28\times28\times1$ & 0\\
+Aumento (opcional) & $28\times28\times1$ & 0\\
+Conv2D, 32 filtros, $3\times3$, ReLU & $28\times28\times32$ & 320\\
+MaxPooling, $2\times2$ & $14\times14\times32$ & 0\\
+Conv2D, 64 filtros, $3\times3$, ReLU & $14\times14\times64$ & 18,496\\
+MaxPooling, $2\times2$ & $7\times7\times64$ & 0\\
+Flatten & 3,136 & 0\\
+Dense, ReLU & 64 & 200,768\\
+Dropout (opcional) & 64 & 0\\
+Dense, softmax & 10 & 650\\\midrule
+Total & & 220,234\\\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Capas convolucionales}
+Una capa convolucional recorre la imagen con pequeños filtros de $3\times3$. En cada posición, el filtro multiplica sus pesos por los píxeles que cubre y suma el resultado:
+\begin{equation}
+y_{i,j,k}=\mathrm{ReLU}\Big(b_k+\sum_{u=1}^{3}\sum_{v=1}^{3}\sum_{c}w_{u,v,c,k}\,x_{i+u,\,j+v,\,c}\Big),
+\end{equation}
+donde $w_{u,v,c,k}$ son los pesos del filtro $k$, $b_k$ es su término de bias (intercepto) y $c$ recorre los canales de entrada. Como el mismo filtro se aplica en toda la imagen, la red puede reconocer un patrón, como una curva o una esquina, sin importar en qué parte del dibujo aparezca. La primera capa aprende 32 filtros que detectan patrones simples, y la segunda aprende 64 filtros que combinan esos patrones en formas más complejas. Se utiliza \emph{padding} para que cada convolución conserve el tamaño de su entrada.
+
+La función de activación es ReLU, definida como $\mathrm{ReLU}(z)=\max(0,z)$. Se eligió porque es simple de calcular y, a diferencia de funciones como la sigmoide, no se satura para valores positivos, lo que facilita que el gradiente fluya durante el entrenamiento.
+
+La cantidad de parámetros de cada capa se puede calcular directamente. En la primera convolución, cada filtro tiene $3\cdot3\cdot1$ pesos más un bias, y hay 32 filtros: $(9+1)\cdot32=320$. En la segunda, cada filtro recibe los 32 canales de la capa anterior: $(3\cdot3\cdot32+1)\cdot64=18{,}496$.
+
+\subsection{Max-pooling, Flatten y capa densa}
+Después de cada convolución se aplica max-pooling de $2\times2$, que divide la representación en bloques de $2\times2$ y conserva solo el valor máximo de cada bloque. Esto reduce a la mitad el alto y el ancho, de $28\times28$ a $14\times14$ y después a $7\times7$, lo que disminuye el costo de cálculo y hace que la red tolere pequeños desplazamientos del dibujo.
+
+La capa Flatten reorganiza la representación de $7\times7\times64$ en un vector de 3,136 valores, que pasa a una capa densa de 64 unidades con ReLU. Esta capa combina todas las características detectadas por las convoluciones y concentra la mayor parte de los parámetros de la red: $(3{,}136+1)\cdot64=200{,}768$. Se eligieron 64 unidades por ser una capa pequeña, suficiente para diez clases, que mantiene el modelo ligero.
+
+\subsection{Capa de salida softmax}
+La última capa tiene una neurona por categoría y utiliza la función softmax, que convierte las diez salidas $z_k$ de la red en valores entre 0 y 1 que suman uno:
+\begin{equation}
+p_k=\frac{e^{z_k}}{\sum_{j=0}^{9}e^{z_j}},\qquad k=0,\dots,9.
+\end{equation}
+El valor $p_k$ se interpreta como la puntuación que el modelo le asigna a la clase $k$, y la predicción final es la clase con la puntuación más alta. Esta capa tiene $(64+1)\cdot10=650$ parámetros, por lo que la red completa suma 220,234 parámetros entrenables. Las cuatro variantes tienen exactamente esta misma cantidad, ya que dropout y el aumento de datos no agregan pesos; esto es lo que permite compararlas de forma justa.
+
+\subsection{Regularización mediante dropout}
+Dropout es una técnica de regularización propuesta por Srivastava et al. que, durante el entrenamiento, desactiva al azar una parte de las neuronas en cada paso \cite{dropout}. Como la red no puede contar siempre con las mismas neuronas, se ve obligada a repartir la información entre varias de ellas en lugar de depender de unas pocas activaciones muy específicas, lo que ayuda a reducir el sobreajuste.
+
+En este proyecto se coloca una capa de dropout después de la capa densa de 64 unidades, con una tasa $q=0.3$; es decir, en cada paso de entrenamiento cada neurona tiene un 30\% de probabilidad de apagarse. Keras implementa la versión llamada dropout invertido \cite{kerasdropout}:
+\begin{equation}
+\widetilde h=\frac{m}{1-q}\,h,\qquad m\sim\mathrm{Bernoulli}(1-q),
+\end{equation}
+donde $h$ es la activación original y $m$ vale 1 si la neurona se conserva y 0 si se apaga. Dividir entre $1-q$ compensa las neuronas apagadas, de modo que el valor esperado de la activación sea el mismo durante el entrenamiento y al predecir, cuando dropout se desactiva por completo.
+
+Se eligió la tasa 0.3 como una regularización moderada: Srivastava et al. reportan que en las capas ocultas suele conservarse entre el 50\% y el 80\% de las unidades, y conservar el 70\% queda dentro de ese rango \cite{dropout}. Se colocó solo después de la capa densa porque es la que concentra el 91\% de los parámetros de la red y, por lo tanto, la más propensa a memorizar los datos.
+
+\subsection{Aumento de datos}
+El aumento de datos consiste en generar, durante el entrenamiento, versiones ligeramente modificadas de cada imagen. En este proyecto se aplican dos transformaciones al azar: una rotación de hasta $\pm10^\circ$ y un desplazamiento horizontal y vertical de hasta el 10\% del tamaño de la imagen, que en $28\times28$ equivale a unos 2.8 píxeles. Las zonas que quedan vacías al rotar o desplazar se rellenan con negro, igual que el fondo. Como las transformaciones son aleatorias, la red casi nunca ve dos veces exactamente la misma imagen, lo que dificulta que memorice la posición precisa de cada trazo.
+
+Se eligieron cambios pequeños para variar la posición y la inclinación del dibujo sin cambiar el objeto que representa: una estrella rotada $10^\circ$ sigue siendo una estrella, pero una rotación de $90^\circ$ o un volteo vertical podrían convertir un paraguas en algo irreconocible. Simard et al. mostraron que aplicar distorsiones a las imágenes de entrenamiento mejora el reconocimiento de documentos \cite{simard}, y Zheng et al. estudiaron aumentos diseñados específicamente para dibujos hechos a mano \cite{zheng}. Las amplitudes de $10^\circ$ y 10\% son decisiones de este proyecto, ya que esos trabajos utilizan imágenes y transformaciones distintas.
+
+Las transformaciones se aplican únicamente durante el entrenamiento. Al evaluar validación y prueba, las imágenes pasan sin modificar, de modo que todas las variantes se comparan sobre los mismos dibujos originales.
+
+\section{Entrenamiento del modelo}
+\subsection{Función de pérdida: entropía cruzada}
+Para medir el error del modelo se utiliza la entropía cruzada categórica:
+\begin{equation}
+L(\theta)=-\frac{1}{N}\sum_{i=1}^{N}\log p_{i,y_i},
+\end{equation}
+donde $N$ es el número de imágenes, $y_i$ es la clase real de la imagen $i$ y $p_{i,y_i}$ es la puntuación que el modelo le asignó a esa clase. Si el modelo asigna una puntuación cercana a 1 a la clase correcta, el logaritmo es cercano a cero y la pérdida es pequeña; si asigna una puntuación cercana a 0, el logaritmo crece rápidamente y la pérdida se dispara. Por eso, la entropía cruzada penaliza con mucha más fuerza una respuesta incorrecta dada con mucha seguridad que una incorrecta pero dudosa. En Keras esta función se llama \texttt{sparse\_categorical\_crossentropy}, donde \emph{sparse} solo indica que las etiquetas se dan como enteros y no en formato one-hot.
+
+\subsection{Optimizador: Adam}
+Para minimizar la pérdida se utiliza Adam, un algoritmo de optimización basado en el gradiente descendiente \cite{adam}. En el gradiente descendiente clásico, cada parámetro se mueve en dirección contraria a su gradiente con un paso fijo. Adam mejora esta idea manteniendo dos promedios móviles para cada parámetro: el promedio de los gradientes $m_t$ y el promedio de sus cuadrados $v_t$:
+\begin{equation}
+\begin{aligned}
+m_t&=\beta_1 m_{t-1}+(1-\beta_1)\,g_t,\\
+v_t&=\beta_2 v_{t-1}+(1-\beta_2)\,g_t^2,\\
+\theta_t&=\theta_{t-1}-\alpha\,\frac{\hat m_t}{\sqrt{\hat v_t}+\epsilon},
+\end{aligned}
+\end{equation}
+donde $g_t$ es el gradiente en el paso $t$, $\hat m_t$ y $\hat v_t$ son los promedios corregidos por su inicialización en cero, y $\alpha$ es la tasa de aprendizaje. El efecto es que cada parámetro recibe su propio tamaño de paso: los que tienen gradientes grandes y variables avanzan con más cuidado, y los que tienen gradientes pequeños avanzan más rápido.
+
+Se utilizó una tasa de aprendizaje $\alpha=0.001$, $\beta_1=0.9$ y $\beta_2=0.999$, que son los valores que Kingma y Ba proponen como configuración inicial \cite{adam} y los que Keras utiliza por defecto. La única diferencia es $\epsilon$, que en Keras vale $10^{-7}$ en lugar del $10^{-8}$ del artículo original; este valor solo evita divisiones entre cero.
+
+\subsection{Tamaño de lote, épocas y parada temprana}
+Los pesos se actualizan con lotes de 128 imágenes, por lo que cada época, es decir, cada recorrido completo del conjunto de entrenamiento, consta de 274 actualizaciones. Se eligió este tamaño porque permite procesar las 35,000 imágenes rápidamente en CPU y, al mismo tiempo, da gradientes suficientemente estables.
+
+El entrenamiento tiene un máximo de 30 épocas, pero se controla con parada temprana (\emph{early stopping}), siguiendo el principio de detener el entrenamiento a partir del comportamiento en validación \cite{prechelt}. Al final de cada época se calcula la pérdida de validación; si no mejora durante cinco épocas seguidas, el entrenamiento se detiene y se recuperan los pesos de la mejor época. Esta regla evita tener que adivinar de antemano cuántas épocas necesita cada variante: un modelo que empieza a sobreajustar se detiene pronto, mientras que uno que sigue mejorando puede entrenar más tiempo. Durante el entrenamiento también se guarda el mejor modelo en disco y un archivo CSV con las métricas de cada época, que son los que se utilizan para las curvas de aprendizaje.
+
+Los entrenamientos se realizaron en CPU con Python 3.12.10, TensorFlow 2.21.0, Keras 3.15.1 y NumPy 2.5.4, usando la semilla 42 para que los resultados sean reproducibles.
+
+\section{Experimentos y comparación de variantes}
+\subsection{Configuraciones}
+Se entrenaron cuatro modelos independientes, cada uno desde cero:
+\begin{itemize}
+\item \textbf{Base:} la arquitectura sin dropout ni aumento de datos. Sirve como referencia para medir el efecto de cada técnica.
+\item \textbf{Dropout:} agrega dropout con tasa 0.3 después de la capa densa.
+\item \textbf{Aumento:} agrega las rotaciones y desplazamientos al inicio de la red.
+\item \textbf{Dropout + aumento:} utiliza ambas técnicas al mismo tiempo, para observar si sus efectos se suman.
+\end{itemize}
+Las cuatro variantes comparten los datos, la arquitectura, el optimizador y la regla de parada. Dropout + aumento es una red entrenada por separado, no una combinación de las predicciones de las otras tres.
+
+La Tabla~\ref{tab:epocas} muestra cuántas épocas entrenó cada variante y en cuál obtuvo su menor pérdida de validación. Llama la atención que las variantes con aumento de datos entrenaron más del doble de épocas que las demás. Esto tiene sentido: como cada época presenta versiones distintas de las imágenes, la red tarda más en memorizarlas y la pérdida de validación sigue mejorando durante más tiempo. En todos los casos, el entrenamiento terminó cinco épocas después de la mejor, que es exactamente lo que indica la regla de paciencia.
+
+\begin{table}[H]
+\caption{Épocas realizadas y mejor época según pérdida de validación.}
+\label{tab:epocas}\centering
+\begin{tabular}{lrr}\toprule
+Variante & Realizadas & Mejor época\\\midrule
+Base & 12 & 7\\
+Dropout & 13 & 8\\
+Aumento & 24 & 19\\
+Dropout + aumento & 29 & 24\\\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Resultados de validación}
+Para comparar las variantes se evaluó el mejor modelo guardado de cada una sobre los mismos 7,500 dibujos de validación. La Tabla~\ref{tab:val} presenta la pérdida, la accuracy y las métricas macro, que se definen en la Sección~\ref{sec:metricas}.
+
+\begin{table}[H]
+\caption{Comparación en validación. Precisión, recall y F1 son promedios macro.}
+\label{tab:val}\centering\footnotesize\setlength{\tabcolsep}{3pt}
+\begin{tabular}{lrrrrr}\toprule
+Variante & Pérdida & Acc. (\%) & Precisión & Recall & F1\\\midrule
+\FilasValidacion
+\bottomrule\end{tabular}
+\end{table}
+
+Las cuatro variantes quedan ordenadas igual en todas las métricas: base es la peor, le siguen dropout y aumento, y dropout + aumento es la mejor, con una pérdida de 0.1850 y una accuracy de 95.57\%. Por ello, dropout + aumento se seleccionó como modelo final.
+
+Las diferencias entre técnicas no son del mismo tamaño. Frente a base, el aumento de datos eleva la accuracy de validación 1.52 puntos porcentuales, mientras que dropout la eleva solo 0.33. Combinar ambas técnicas agrega 0.20 puntos sobre aumento, lo que equivale a 15 dibujos más clasificados correctamente. Esta última diferencia es pequeña, y como cada variante se entrenó una sola vez, no se puede asegurar que se mantenga con otra semilla.
+
+El criterio de selección se fijó antes de entrenar: se elige la variante con menor pérdida de validación, no la de mayor accuracy. La razón es que la accuracy solo cuenta si la clase con mayor puntuación es la correcta, mientras que la pérdida también considera qué tan seguro estaba el modelo de cada respuesta. Dos modelos pueden tener la misma accuracy, pero uno puede equivocarse con puntuaciones cercanas al 50\% y el otro con puntuaciones del 99\%; la pérdida distingue entre ambos. En este caso, los dos criterios coinciden. El modelo final es el mismo checkpoint de la mejor época de dropout + aumento, sin ningún entrenamiento adicional.
+
+\subsection{Ajuste a entrenamiento}
+Para saber qué tanto se ajusta cada modelo a los datos con los que aprendió, el mejor checkpoint de cada variante se evaluó también sobre el conjunto de entrenamiento, con los pesos fijos y con dropout y aumento desactivados, es decir, en las mismas condiciones que validación. La Tabla~\ref{tab:train} muestra el resultado junto con la brecha entre entrenamiento y validación.
+
+\begin{table}[H]
+\caption{Entrenamiento evaluado con pesos fijos y regularización desactivada. La brecha es accuracy de entrenamiento menos accuracy de validación, en puntos porcentuales.}
+\label{tab:train}\centering\footnotesize
+\begin{tabular}{lrrr}\toprule
+Variante & Pérdida & Accuracy (\%) & Brecha\\\midrule
+\FilasTrain
+\bottomrule\end{tabular}
+\end{table}
+
+La brecha disminuye conforme se agrega regularización: pasa de 3.35 puntos porcentuales en base a 2.89 en dropout, 1.64 en aumento y 1.04 en dropout + aumento. Llama la atención que base tiene la mayor accuracy de entrenamiento, 97.20\%, pero la menor de validación. Esto muestra que una accuracy alta en entrenamiento no basta para elegir un modelo: lo que interesa es que el ajuste se traslade a dibujos que el modelo no ha visto.
+
+Estos valores son distintos de la accuracy de entrenamiento que aparece en las curvas de las Figs.~\ref{fig:curvas_base}--\ref{fig:curvas_comb}. Durante el entrenamiento, los pesos cambian a lo largo de cada época, mientras que dropout y el aumento permanecen activos, lo que reduce la accuracy registrada. Por ejemplo, en su mejor época, dropout + aumento registra 93.93\% durante el entrenamiento, mientras que el mismo modelo evaluado con pesos fijos alcanza 96.62\%. Por eso la Tabla~\ref{tab:train} es la forma correcta de comparar entrenamiento y validación: ambos se miden en las mismas condiciones.
+
+\subsection{Curvas de aprendizaje}
+Las Figs.~\ref{fig:curvas_base}--\ref{fig:curvas_comb} muestran la evolución de la pérdida y la accuracy de cada variante a lo largo de las épocas. En base (Fig.~\ref{fig:curvas_base}), la pérdida de entrenamiento baja de forma continua, de 0.540 en la primera época a 0.063 en la última. La pérdida de validación, en cambio, alcanza su mínimo de 0.219 en la época 7 y a partir de ahí empieza a subir, hasta llegar a 0.295 en la época 12. Este es el comportamiento típico del sobreajuste: el modelo sigue mejorando sobre los datos que ve, pero empeora sobre los que no ve. La parada temprana detectó ese punto y recuperó los pesos de la época 7.
+
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{curvas_base.png}
+\caption{Curvas de aprendizaje de base.}
+\label{fig:curvas_base}
+\end{figure}
+
+Con dropout (Fig.~\ref{fig:curvas_drop}) el comportamiento es parecido, pero más moderado: la pérdida de validación llega a su mínimo de 0.205 en la época 8 y después sube hasta 0.231, menos que en base. Con aumento de datos (Figs.~\ref{fig:curvas_aum} y~\ref{fig:curvas_comb}) el comportamiento cambia: la pérdida de validación ya no vuelve a subir, sino que se mantiene prácticamente plana después de su mínimo. En dropout + aumento, por ejemplo, pasa de 0.185 en la época 24 a 0.188 en la época 29.
+
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{curvas_dropout.png}
+\caption{Curvas de aprendizaje de dropout.}
+\label{fig:curvas_drop}
+\end{figure}
+
+Otro patrón interesante es que, en las variantes con aumento de datos, la accuracy de validación queda por encima de la de entrenamiento: en dropout + aumento ocurre en todas las épocas, y en aumento hasta cerca de la época 19. Esto podría parecer un error, pero tiene una explicación: durante el entrenamiento la red ve imágenes rotadas y desplazadas, y en dropout + aumento además tiene neuronas apagadas, mientras que en validación ve los dibujos originales con la red completa. Es decir, las imágenes de entrenamiento son más difíciles que las de validación, y por eso la accuracy de entrenamiento registrada es menor.
+
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{curvas_aumento.png}
+\caption{Curvas de aprendizaje de aumento.}
+\label{fig:curvas_aum}
+\end{figure}
+
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{curvas_combinado.png}
+\caption{Curvas de aprendizaje de dropout + aumento.}
+\label{fig:curvas_comb}
+\end{figure}
+
+\section{Evaluación del modelo final}
+\subsection{Métricas de evaluación}
+\label{sec:metricas}
+Para evaluar el modelo se utilizan la accuracy, que es la proporción de dibujos clasificados correctamente, y tres métricas por clase. Para una clase $k$, se cuentan los verdaderos positivos $TP_k$ (dibujos de $k$ predichos como $k$), los falsos positivos $FP_k$ (dibujos de otra clase predichos como $k$) y los falsos negativos $FN_k$ (dibujos de $k$ predichos como otra clase). Con ellos se calculan:
+\begin{equation}
+P_k=\frac{TP_k}{TP_k+FP_k},\qquad R_k=\frac{TP_k}{TP_k+FN_k},
+\end{equation}
+\begin{equation}
+F1_k=\frac{2P_kR_k}{P_k+R_k},\qquad F1_{\mathrm{macro}}=\frac{1}{10}\sum_{k=0}^{9}F1_k.
+\end{equation}
+La precisión $P_k$ responde a la pregunta de cuántas veces acierta el modelo cuando predice la clase $k$, y el recall $R_k$ a cuántos de los dibujos de la clase $k$ logra reconocer. El F1 combina ambas en un solo valor, y el promedio macro le da el mismo peso a las diez clases. Como todas las clases tienen 750 imágenes en prueba, el recall macro coincide con la accuracy.
+
+\subsection{Resultados en prueba}
+Una vez registrada la selección, el modelo dropout + aumento se evaluó por única vez sobre los 7,500 dibujos de prueba. Obtuvo una pérdida de 0.1689, una accuracy de \textbf{95.68\%}, precisión macro de 0.9572, recall macro de 0.9568 y F1 macro de \textbf{0.9569}, lo que corresponde a 7,176 aciertos y 324 errores.
+
+Los resultados de prueba son muy cercanos a los de validación: la pérdida pasa de 0.1850 a 0.1689 y la accuracy de 95.57\% a 95.68\%. Que prueba sea ligeramente mejor que validación no indica ningún problema; ambos conjuntos tienen dibujos distintos, y con 7,500 imágenes una diferencia de 0.11 puntos equivale a apenas 8 dibujos. Lo importante es que el desempeño se mantiene al pasar a datos completamente nuevos, lo que indica que la selección por validación no fue optimista.
+
+\subsection{Reporte por clase}
+La accuracy global resume el desempeño en un solo número, pero oculta diferencias entre categorías. La Tabla~\ref{tab:clases} muestra la precisión, el recall y el F1 de cada clase en prueba.
+
+\begin{table}[H]
+\caption{Métricas por clase de dropout + aumento en prueba. Cada clase tiene 750 imágenes.}
+\label{tab:clases}\centering
+\begin{tabular}{lrrr}\toprule
+Clase & Precisión & Recall & F1\\\midrule
+\FilasClases
+\midrule
+Macro & 0.9572 & 0.9568 & 0.9569\\\bottomrule
+\end{tabular}
+\end{table}
+
+Las clases con mejor desempeño son reloj (F1 de 0.9867), casa (0.9786) y helado (0.9745), que tienen formas muy características: un círculo con manecillas, un cuadrado con techo y un cono con una bola. En el otro extremo están avión (0.9132) y gato (0.9260), aunque por razones distintas. Gato tiene el menor recall: el modelo no reconoce 68 de sus 750 dibujos. Avión, en cambio, tiene la menor precisión: además de sus propios errores, recibe 76 dibujos de otras clases que el modelo confunde con aviones.
+
+Paraguas muestra un caso interesante: tiene la mayor precisión de todas, 0.9917, pero un recall de solo 0.9520. Es decir, cuando el modelo dice ``paraguas'' casi siempre acierta, pero deja de reconocer 36 paraguas reales, que clasifica como otras clases. Este tipo de diferencia no se ve en la accuracy global, y es la razón por la que conviene revisar las métricas por clase.
+
+\subsection{Matriz de confusión}
+La matriz de confusión (Fig.~\ref{fig:confusion}) muestra, para cada clase real, en qué clases terminaron sus dibujos, lo que permite ver qué parejas de clases confunde el modelo.
+
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{confusion_test.png}
+\caption{Matriz de confusión de dropout + aumento en prueba. Las filas son etiquetas reales y las columnas, predicciones; cada clase tiene 750 imágenes.}
+\label{fig:confusion}
+\end{figure}
+
+La confusión más frecuente es entre avión y estrella: 24 aviones se clasifican como estrella y 18 estrellas como avión. Una explicación es que un avión dibujado con las alas abiertas tiene varias puntas que salen de un cuerpo central, igual que una estrella; uno de los errores de la Fig.~\ref{fig:errores} es justamente una estrella con esa forma. Avión funciona además como una clase ``atractora'': de los 76 dibujos que el modelo clasifica erróneamente como avión, 18 son estrellas, 15 son peces y 15 son gatos. Lo que tienen en común es una silueta alargada con salientes, como alas, aletas, puntas u orejas, que a $28\times28$ píxeles puede verse muy parecida.
+
+Los errores de gato se comportan de forma distinta. En lugar de concentrarse en una sola clase, se reparten entre ocho de las nueve categorías restantes, con 15 dibujos clasificados como avión, 14 como estrella, 11 como pez y 10 como árbol. Esto sugiere que el problema no es que gato se parezca a una clase en particular, sino que se dibuja de muchas formas distintas, lo que concuerda con la variabilidad observada en el EDA. Otra confusión que destaca es la de 12 paraguas clasificados como árbol; ambos objetos suelen dibujarse como una forma ancha en la parte superior sostenida por un trazo vertical, como se aprecia en la Fig.~\ref{fig:ejemplos}.
+
+\subsection{Errores con mayor puntuación}
+La Fig.~\ref{fig:errores} muestra los doce errores de prueba en los que el modelo estaba más seguro de su respuesta, todos con puntuaciones superiores al 99\%. Se eligieron de forma determinista, ordenando los errores por puntuación, por lo que no son una muestra representativa de todos los errores, pero sí ayudan a entender los casos más extremos.
+
+\begin{figure}[H]
+\centering\includegraphics[width=\linewidth]{errores_test.png}
+\caption{Doce errores de prueba con mayor puntuación de la clase predicha. ``Real'' corresponde a la etiqueta del dataset.}
+\label{fig:errores}
+\end{figure}
+
+Llama la atención que en varios de estos casos el dibujo se parece más a la clase predicha que a la etiqueta real. El primero, etiquetado como avión, es claramente una casa, y el modelo lo clasifica como casa con una puntuación del 100\%. El segundo, etiquetado como gato, es solo un arco. Esto se relaciona con la forma en la que se recolectó el dataset: la etiqueta indica lo que se le pidió dibujar a la persona, no lo que realmente dibujó. Por eso, parte de los 324 errores no son fallas del modelo, sino dibujos ambiguos o que no corresponden a su etiqueta. Aun así, una puntuación alta no garantiza que la respuesta sea correcta, ya que las puntuaciones de softmax no se calibraron.
+
+\section{Diagnóstico del modelo}
+A partir de las curvas de aprendizaje y de la comparación entre los conjuntos de entrenamiento, validación y prueba, se puede diagnosticar el grado de sesgo, el grado de varianza y el nivel de ajuste. El diagnóstico se hace tanto para base, que muestra el comportamiento de la red sin regularización, como para el modelo final.
+
+\subsection{Grado de sesgo: bajo}
+El sesgo se observa en qué tan bien se ajusta el modelo a los datos con los que aprendió. Si el modelo tuviera un sesgo alto, ni siquiera sobre entrenamiento lograría una accuracy alta, porque no tendría la capacidad de representar las diferencias entre clases. En cambio, con los pesos fijos, las cuatro variantes superan el 96.6\% de accuracy en entrenamiento (Tabla~\ref{tab:train}), y base llega a 97.20\%. Es decir, la arquitectura tiene capacidad suficiente para distinguir las diez categorías.
+
+El modelo final tiene una accuracy de entrenamiento un poco menor que base, 96.62\%, porque la regularización le impide memorizar los dibujos. Esta diferencia es pequeña, y el modelo final obtiene mejores resultados en validación y prueba, por lo que no representa un aumento de sesgo que afecte su desempeño. El error restante en entrenamiento, alrededor del 3.4\%, se explica en parte por dibujos ambiguos o mal etiquetados como los de la Fig.~\ref{fig:errores}, que ningún modelo podría clasificar correctamente. Por todo esto, el sesgo se califica como bajo.
+
+\subsection{Grado de varianza: media en base, baja en el modelo final}
+La varianza se observa en la diferencia entre el desempeño sobre los datos vistos y los no vistos. En base, la brecha entre entrenamiento y validación es de 3.35 puntos porcentuales, y su curva de validación vuelve a subir después de la época 7 mientras la de entrenamiento sigue bajando (Fig.~\ref{fig:curvas_base}). Esto indica que la red empieza a aprender detalles particulares del conjunto de entrenamiento que no se trasladan a dibujos nuevos, por lo que su varianza se califica como media.
+
+En el modelo final la brecha se reduce a 1.04 puntos, y la curva de validación se mantiene plana en lugar de subir (Fig.~\ref{fig:curvas_comb}). Además, el desempeño en prueba, 95.68\%, es prácticamente igual al de validación, 95.57\%, lo que indica que el modelo se comporta de forma estable en distintos conjuntos de datos nuevos. Por ello, la varianza del modelo final se califica como baja.
+
+\subsection{Nivel de ajuste}
+Combinando ambos diagnósticos, los dos modelos se encuentran en niveles de ajuste distintos:
+\begin{itemize}
+\item \textbf{Base: overfitting moderado.} Tiene sesgo bajo y varianza media: se ajusta muy bien a entrenamiento, pero esa ventaja no se traslada a validación. La parada temprana contuvo el problema al recuperar los pesos de la época 7, pero no lo eliminó, ya que la brecha de 3.35 puntos se mantiene.
+\item \textbf{Modelo final: buen ajuste.} Tiene sesgo bajo y varianza baja: su desempeño es alto y casi igual en los tres conjuntos. Dropout y, sobre todo, el aumento de datos redujeron el sobreajuste sin perder capacidad de aprendizaje.
+\end{itemize}
+
+Este resultado coincide con la comparación de variantes: el aumento de datos fue la técnica con mayor efecto, ya que ataca directamente la causa del sobreajuste de base. Como la red ve versiones distintas de cada dibujo en cada época, no puede memorizar la posición exacta de los trazos y se ve obligada a aprender la forma general del objeto. Dropout tiene un efecto menor porque solo actúa sobre la capa densa, mientras que el aumento de datos modifica las imágenes que llegan a toda la red.
+
+\section{Conclusiones}
+En este trabajo se construyó y entrenó desde cero una red neuronal convolucional para clasificar diez categorías de Quick, Draw!, y se estudió el efecto de dropout y del aumento de datos sobre su desempeño. El proceso completo incluyó:
+\begin{enumerate}
+\item \textbf{ETL:} carga de los archivos oficiales de Google, selección de 5,000 dibujos por clase, limpieza de imágenes vacías y repetidas, y guardado de las particiones en un único archivo compartido por todos los modelos.
+\item \textbf{EDA:} verificación del balance de clases, análisis de las intensidades de los píxeles, que llevó a conservar los tonos de gris y normalizar dividiendo entre 255, e inspección de la variabilidad de los dibujos, que motivó comparar las técnicas de regularización.
+\item \textbf{Preparación de datos:} división 70/15/15 por clase y normalización dentro de la red, para aplicar la misma transformación al entrenar y al predecir.
+\item \textbf{Construcción del modelo:} una CNN de dos bloques convolucionales y una capa densa, con 220,234 parámetros, entrenada con entropía cruzada, Adam y parada temprana.
+\item \textbf{Comparación de variantes:} cuatro modelos con la misma arquitectura, de los cuales dropout + aumento obtuvo la menor pérdida de validación y fue seleccionado.
+\item \textbf{Evaluación y diagnóstico:} el modelo final alcanzó 95.68\% de accuracy y 0.9569 de F1 macro en prueba. El diagnóstico indica sesgo bajo y varianza baja, es decir, un buen ajuste, frente al overfitting moderado de la red base.
+\end{enumerate}
+
+Los resultados muestran que, para este problema, el aumento de datos es más efectivo que dropout: frente a base, eleva la accuracy de validación 1.52 puntos porcentuales, mientras que dropout la eleva 0.33. Esto es coherente con lo observado en el EDA, donde la principal diferencia entre dibujos de una misma clase está en su posición, proporción e inclinación, que es justamente lo que el aumento de datos simula. Combinar ambas técnicas produjo la menor pérdida y la menor brecha con entrenamiento, aunque su ventaja sobre el aumento por sí solo fue pequeña.
+
+El análisis por clase mostró que una accuracy global alta no implica el mismo desempeño en todas las categorías. Avión y gato concentran la mayor parte de los errores, avión porque comparte siluetas con estrella, pez y gato, y gato porque se dibuja de muchas formas distintas. Además, la revisión de los errores mostró que una parte de ellos corresponde a dibujos ambiguos o que no coinciden con su etiqueta, lo que pone un límite a la accuracy que puede alcanzar cualquier modelo con estos datos.
+
+Este proyecto muestra la importancia de entender cada decisión al construir una red neuronal: desde cómo se normalizan los datos hasta cómo se elige el modelo final. En particular, separar la validación de la prueba permitió comparar las variantes y elegir la mejor sin comprometer la evaluación final, y el diagnóstico de sesgo y varianza permitió explicar por qué la regularización mejoró el modelo.
+
+\FloatBarrier
+\begin{thebibliography}{12}
+\bibitem{quickdraw} Google Creative Lab, ``The Quick, Draw! Dataset,'' documentación y licencia de los datos. [En línea]. Disponible: \url{https://github.com/googlecreativelab/quickdraw-dataset}. Consultado: 3 de noviembre de 2026.
+\bibitem{lecun} Y. LeCun, L. Bottou, Y. Bengio y P. Haffner, ``Gradient-based learning applied to document recognition,'' \emph{Proceedings of the IEEE}, vol. 86, núm. 11, pp. 2278--2324, 1998. \url{https://bottou.org/papers/lecun-98h}.
+\bibitem{ha} D. Ha y D. Eck, ``A neural representation of sketch drawings,'' arXiv:1704.03477, 2017. \url{https://arxiv.org/abs/1704.03477}.
+\bibitem{cawley} G. C. Cawley y N. L. C. Talbot, ``On over-fitting in model selection and subsequent selection bias in performance evaluation,'' \emph{JMLR}, vol. 11, pp. 2079--2107, 2010. \url{https://jmlr.org/papers/v11/cawley10a.html}.
+\bibitem{morales} A. Morales, J. Fierrez, A. Acien, R. Tolosana e I. Serna, ``SetMargin loss applied to deep keystroke biometrics with circle packing interpretation,'' \emph{Pattern Recognition}, vol. 122, art. 108283, 2022. \url{https://doi.org/10.1016/j.patcog.2021.108283}.
+\bibitem{dropout} N. Srivastava, G. Hinton, A. Krizhevsky, I. Sutskever y R. Salakhutdinov, ``Dropout: A simple way to prevent neural networks from overfitting,'' \emph{JMLR}, vol. 15, pp. 1929--1958, 2014. \url{https://jmlr.org/papers/v15/srivastava14a.html}.
+\bibitem{kerasdropout} Keras, ``Dropout layer,'' documentación de implementación. [En línea]. Disponible: \url{https://keras.io/api/layers/regularization_layers/dropout/}. Consultado: 3 de noviembre de 2026.
+\bibitem{simard} P. Y. Simard, D. Steinkraus y J. C. Platt, ``Best practices for convolutional neural networks applied to visual document analysis,'' en \emph{ICDAR}, pp. 958--963, 2003. \url{https://www.microsoft.com/en-us/research/publication/best-practices-for-convolutional-neural-networks-applied-to-visual-document-analysis/}.
+\bibitem{zheng} Y. Zheng, H. Yao, X. Sun, S. Zhang, S. Zhao y F. Porikli, ``Sketch-specific data augmentation for freehand sketch recognition,'' arXiv:1910.06038, 2019. \url{https://arxiv.org/abs/1910.06038}.
+\bibitem{adam} D. P. Kingma y J. Ba, ``Adam: A method for stochastic optimization,'' \emph{ICLR}, 2015; arXiv:1412.6980. \url{https://arxiv.org/abs/1412.6980}.
+\bibitem{prechelt} L. Prechelt, ``Early stopping---but when?,'' en \emph{Neural Networks: Tricks of the Trade}, LNCS 1524, pp. 55--69, 1998. Manuscrito del autor: \url{https://page.mi.fu-berlin.de/prechelt/Biblio/stop_tricks1997.pdf}.
+\end{thebibliography}
+\end{document}
